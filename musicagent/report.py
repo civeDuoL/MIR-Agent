@@ -14,11 +14,19 @@ article{background:white;border:1px solid #d8e0dd;padding:22px 25px;border-radiu
 blockquote{border-left:3px solid #81b3a4;padding:4px 16px;margin:15px 0;color:#365550;font:17px/1.5 Georgia,serif}
 a{color:#006752;font-weight:650;text-underline-offset:4px}span{display:inline-block;background:#e1ede7;
 padding:1px 10px;margin:3px;font-size:14px;border-radius:4px}footer{margin-top:30px;color:#62736d}
+aside{background:#f2f7f4;margin:18px 0 0;padding:14px 16px;border-radius:8px}
+aside strong{color:#075c51}aside p{margin:5px 0}aside small{display:block}
 @media print{article{break-inside:avoid}body{padding:0;background:white}}
 """
 
 
-def save_report(question, source, intent, terms, notes, rows, model):
+def page_link(pdf, page):
+    if pdf.is_absolute() and pdf.suffix.lower()==".pdf" and pdf.is_file():
+        return f'<a href="{escape(pdf.as_uri())}#page={page}" target="_blank" rel="noopener">打开 PDF 第 {page} 页 ↗</a>'
+    return "本地 PDF 已移动，请更新资料库"
+
+
+def save_report(question, source, intent, terms, notes, rows, model, findings=None):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     path = OUTPUT / (now.strftime("%Y%m%d-%H%M%S-%f") + ".html")
@@ -31,6 +39,10 @@ def save_report(question, source, intent, terms, notes, rows, model):
     if intent:
         blocks.append(f'<p>问题理解　{escape(intent)}</p>')
     blocks += [f'<p>{escape(n)}</p>' for n in notes]
+    if rows and findings is not None:
+        added = sum(bool(f.text) for f in findings.values())
+        blocks.append(f'<aside><strong>证据核对</strong>　{len(rows)} 篇结果中，{len(findings)} 篇有核对目标，'
+                      f'{added} 篇找到补充片段。<br><small>只在原论文内查找。关键词命中仅供定位，不能单独证明结论。</small></aside>')
     blocks.append('<details><summary>查看检索词</summary>' +
                   ''.join(f'<span>{escape(t)}</span>' for t in terms) + '</details>')
     for group in ("直接相关", "辅助参考", "本地候选", "辅助候选"):
@@ -40,13 +52,22 @@ def save_report(question, source, intent, terms, notes, rows, model):
         blocks.append(f'<h2>{group}　{len(group_rows)}</h2>')
         for _, paper, page, snippet, reason in group_rows:
             pdf = paper.path
-            link = "本地 PDF 已移动，请更新资料库"
-            if pdf.is_absolute() and pdf.suffix.lower()==".pdf" and pdf.is_file():
-                link = f'<a href="{escape(pdf.as_uri())}#page={page}" target="_blank" rel="noopener">打开 PDF 第 {page} 页 ↗</a>'
             blocks.append(f'<article><small>{escape(paper.category)}　/　PDF 第 {page} 页</small>'
                           f'<h3>{escape(paper.title)}</h3><p>{escape(reason)}</p>'
-                          f'<blockquote>{escape(snippet)}</blockquote>{link}'
-                          f'<details><summary>文件地址</summary>{escape(str(pdf))}</details></article>')
+                          f'<blockquote>{escape(snippet)}</blockquote>{page_link(pdf, page)}'
+                          f'<details><summary>文件地址</summary>{escape(str(pdf))}</details>')
+            if findings is not None:
+                item = findings.get(pdf)
+                if item:
+                    blocks.append(f'<aside><strong>核对 · {escape(item.check.topic)}</strong>'
+                                  f'<small>{escape(item.check.source)}　/　{escape(" · ".join(item.check.terms))}</small>'
+                                  f'<p>{escape(item.status)}</p>')
+                    if item.text:
+                        blocks.append(f'<blockquote>{escape(item.text)}</blockquote>{page_link(pdf, item.page)}')
+                    blocks.append('</aside>')
+                else:
+                    blocks.append('<p><small>未指定补查目标，保留首轮结果。</small></p>')
+            blocks.append('</article>')
     blocks.append('<footer>名称取自整理版文件名。摘录已整理断行和字符，页码从 PDF 首页计。请对照原页核实研究结论。</footer></body></html>')
     path.write_text("\n".join(blocks), encoding="utf8")
     return path

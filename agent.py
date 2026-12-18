@@ -1,4 +1,4 @@
-"""MusicAgent v0.2：问题拆解 → 本地检索 → 证据筛选 → 本地报告。"""
+"""MusicAgent v0.3：问题拆解 → 本地检索 → 证据筛选 → 按需补查 → 本地报告。"""
 import argparse
 from getpass import getpass
 import os
@@ -6,9 +6,10 @@ import re
 import sys
 import webbrowser
 
-from musicagent.retrieval import local_terms, search, snapshot_papers, mysql_papers
+from musicagent.retrieval import category_match, local_terms, search, snapshot_papers, mysql_papers
 from musicagent.siliconflow import APIError, MODEL, PLAN, REVIEW, chat, normalize_key, KeyErrorLocal
 from musicagent.report import save_report
+from musicagent.followup import investigate, model_check
 
 EXAMPLE = "我想研究如何实现高质量的离线钢琴自动转录"
 
@@ -70,11 +71,11 @@ def make_evidence(matches):
     return records
 
 
-def review(question, evidence, key):
+def review(question, evidence, key, suggestions):
     # 模型只见到编号、资料名与短摘录。文献地址和页码留在本机。
     payload = [{"id": code, "title": paper.title, "text": snippet}
                for code, (paper, _, snippet, _) in evidence.items()]
-    result = chat(key, REVIEW, {"question": question, "evidence": payload}, 1450)
+    result = chat(key, REVIEW, {"question": question, "evidence": payload}, 1900)
     items = result.get("items")
     if not isinstance(items, list):
         raise APIError("未得到推荐列表")
@@ -93,13 +94,24 @@ def review(question, evidence, key):
             continue
         seen.add(paper.path)
         limits[kind] -= 1
+        check = model_check(item.get("check"))
+        if check or ("check" in item and item["check"] is None):
+            suggestions[paper.path] = check
         rows.append((kind, paper, page, snippet, reason.strip()[:240]))
     if items and not rows:
         raise APIError("推荐缺少可核对的证据编号")
     return rows
 
 
-def run(question, papers, key, *, allow_review=False):
+def run(question, papers, key, *, allow_review=False, findings=None):
+    suggestions = {}
+
+    def finish(rows):
+        if findings is not None:
+            findings.clear()
+            findings.update(investigate(question, rows, suggestions))
+            print(f"补查结果　{sum(bool(f.text) for f in findings.values())} 篇新增原文线索")
+        return intent, terms, notes, rows
     notes, intent, extra = [], "", []
     if key:
         print("1/3  调用硅基流动，拆解研究问题…", flush=True)
@@ -113,15 +125,15 @@ def run(question, papers, key, *, allow_review=False):
     matches = search(papers, question, terms)
     if not matches:
         notes.append("没有找到可引用的片段。可尝试英文任务名或放宽限定条件。")
-        return intent, terms, notes, []
+        return finish([])
     if key and allow_review:
         print(f"3/3  请模型筛选 {len(matches)} 篇候选文献的片段…", flush=True)
         try:
-            rows = review(question, make_evidence(matches), key)
+            rows = review(question, make_evidence(matches), key, suggestions)
             if not rows:
                 notes.append("模型没有选出足以推荐的证据。下面仅列本地匹配。")
             else:
-                return intent, terms, notes, rows
+                return finish(rows)
         except APIError as err:
             notes.append(f"证据筛选失败，{err}。")
     if key and not allow_review:
@@ -141,10 +153,11 @@ def run(question, papers, key, *, allow_review=False):
                 reason += "。可用来考察音符起止时间的估计方法。"
             elif "pedal" in hits:
                 reason += "。可进一步检查踏板处理对转录的影响。"
-        auxiliary = ("数据集" in paper.category and "数据集" not in question) or (
-            "实时与低延迟" in paper.category and "离线" in question)
+        auxiliary = category_match(question, paper) is False or (
+            "数据集" in paper.category and "数据集" not in question and "dataset" not in question.lower()
+        ) or ("实时与低延迟" in paper.category and "离线" in question)
         rows.append(("辅助候选" if auxiliary else "本地候选", paper, n, snippet, reason))
-    return intent, terms, notes, rows
+    return finish(rows)
 
 
 def menu():
@@ -176,6 +189,7 @@ def main(argv=None):
     parser.add_argument("--question-only", action="store_true", help="只发送问题，不发送论文片段")
     parser.add_argument("--question", help="只运行这一个问题")
     parser.add_argument("--no-open", action="store_true", help="生成报告后不打开浏览器")
+    parser.add_argument("--no-followup", action="store_true", help="跳过本地补查，保留首轮结果作对照")
     args = parser.parse_args(argv)
     if args.menu:
         return menu()
@@ -195,7 +209,7 @@ def main(argv=None):
     if args.sync:
         from musicagent import sync_mysql
         return sync_mysql.main()
-    print(f"MusicAgent 0.2  /  {MODEL}")
+    print(f"MusicAgent 0.3  /  {MODEL}")
     if args.check_key:
         if args.offline:
             parser.error("--offline 与 --check-key 不能同时使用")
@@ -243,12 +257,14 @@ def main(argv=None):
             break
         if len(question) > 600:
             raise SystemExit("请把课题缩短到 600 字以内。")
-        intent, terms, notes, rows = run(question, papers, key, allow_review=not args.question_only)
+        findings = None if args.no_followup else {}
+        intent, terms, notes, rows = run(question, papers, key, allow_review=not args.question_only,
+                                        findings=findings)
         for notice in notes:
             print(notice)
         for kind, paper, page, _, _ in rows:
             print(f"[{kind}] {paper.title} · 第 {page} 页")
-        path = save_report(question, source, intent, terms, notes, rows, MODEL)
+        path = save_report(question, source, intent, terms, notes, rows, MODEL, findings)
         print("报告已保存", path, flush=True)
         if not args.no_open:
             webbrowser.open(path.as_uri())
