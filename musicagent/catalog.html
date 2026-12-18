@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音乐研究 · 本地文献库</title>
+<style>
+body{background:#f6f5ef;color:#183735;font:16px/1.6 system-ui;margin:5vh auto;padding:0 5%;max-width:1020px}
+small,#count{color:#526961}h1{margin:5px 0 20px}section{display:flex;gap:10px;flex-wrap:wrap}
+input,select{border:1px solid #a4b6af;background:white;padding:12px;font:inherit;border-radius:6px}input{flex:1;min-width:200px}
+article{border-top:1px solid #ccd5ce;padding:18px 0}a{color:#00625a;font-size:18px;font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
+p{margin:6px 0 12px;overflow-wrap:anywhere}#count{margin:22px 0 8px}
+</style>
+<small>MIR　 /　 本地资料</small><h1>音乐研究文献库</h1>
+<section><select id="group" aria-label="分类"><option value="">全部研究文献</option><option value="*">全部资料（含附录）</option></select>
+<input type="search" id="query" placeholder="搜索标题或同一页中的关键词，如 piano onset" aria-label="关键词"></section>
+<div id="count"></div><main></main>
+<script>
+const books=/*DATA*/[], group=document.querySelector('#group'), query=document.querySelector('#query');
+for(const g of [...new Set(books.map(b=>b.group))].sort()) group.add(new Option(g,g));
+const main=document.querySelector('main');
+function add(parent,type,text){const el=document.createElement(type);el.textContent=text;parent.append(el);return el}
+function show(){
+ main.replaceChildren();
+ const words=query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ const match=s=>words.every(w=>s.toLowerCase().includes(w));
+ const g=group.value;
+ for(const b of books){
+  if(g==='*'?false:g?g!==b.group:b.group.startsWith('附录'))continue;
+  const i=words.length?b.pages.findIndex(match):-1;
+  if(i<0&&!match(b.title))continue;
+  const card=add(main,'article','');
+  add(card,'small',b.group+'　·　'+b.pages.length+' 页'+(b.pages.some(Boolean)?'':'　·　仅可搜标题，正文待识别')+(i<0?'':'　·　首个匹配页 '+(i+1)));
+  add(card,'br','');
+  const a=add(card,'a',b.title);a.href=b.link+'#page='+(i+1);a.target='_blank';
+  if(i>=0){let s=b.pages[i],start=Math.max(0,s.toLowerCase().indexOf(words[0])-65);add(card,'p',(start?'…':'')+s.slice(start,start+245)+'…')}
+ }
+ document.querySelector('#count').textContent=main.children.length+' 份资料　·　点击标题打开 PDF';
+}
+books.sort((a,b)=>a.group.localeCompare(b.group)||a.title.localeCompare(b.title));
+group.onchange=query.oninput=show;show();
+</script></html>

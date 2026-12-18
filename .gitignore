@@ -1,0 +1,46 @@
+# Python environments (including Windows directory junctions)
+.venv
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Credentials, local database settings and personal collections
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+.my.cnf
+/config/sources.json
+/config/categories.json
+/config/*.local.*
+/data/
+/文献库/
+/papers/
+/tmp/
+*.pdf
+*.zip
+*.log
+*.sqlite*
+*.db
+*.sql.gz
+*.sql
+!/sql/schema.sql
+!/sql/verify.sql
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
