@@ -26,7 +26,7 @@ def page_link(pdf, page):
     return "本地 PDF 已移动，请更新资料库"
 
 
-def save_report(question, source, intent, terms, notes, rows, model, findings=None):
+def save_report(question, source, intent, terms, notes, rows, model, findings=None, trace=None):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     path = OUTPUT / (now.strftime("%Y%m%d-%H%M%S-%f") + ".html")
@@ -43,7 +43,9 @@ def save_report(question, source, intent, terms, notes, rows, model, findings=No
         added = sum(bool(f.text) for f in findings.values())
         blocks.append(f'<aside><strong>证据核对</strong>　{len(rows)} 篇结果中，{len(findings)} 篇有核对目标，'
                       f'{added} 篇找到补充片段。<br><small>只在原论文内查找。关键词命中仅供定位，不能单独证明结论。</small></aside>')
-    blocks.append('<details><summary>查看检索词</summary>' +
+    if trace:
+        blocks.append('<p><small>排名按论文计算，显示模型筛选和分组之前的顺序。语义排名使用原问题，关键词排名使用下列词表。</small></p>')
+    blocks.append('<details><summary>查看候选检索词（仅关键词通道使用）</summary>' +
                   ''.join(f'<span>{escape(t)}</span>' for t in terms) + '</details>')
     for group in ("直接相关", "辅助参考", "本地候选", "辅助候选"):
         group_rows = [row for row in rows if row[0] == group]
@@ -53,7 +55,8 @@ def save_report(question, source, intent, terms, notes, rows, model, findings=No
         for _, paper, page, snippet, reason in group_rows:
             pdf = paper.path
             blocks.append(f'<article><small>{escape(paper.category)}　/　PDF 第 {page} 页</small>'
-                          f'<h3>{escape(paper.title)}</h3><p>{escape(reason)}</p>'
+                          f'<h3>{escape(paper.title)}</h3><small>{escape((trace or {}).get(pdf, ""))}</small>'
+                          f'<p>{escape(reason)}</p>'
                           f'<blockquote>{escape(snippet)}</blockquote>{page_link(pdf, page)}'
                           f'<details><summary>文件地址</summary>{escape(str(pdf))}</details>')
             if findings is not None:

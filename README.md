@@ -4,7 +4,7 @@
 
 例如，研究音源分离时可追查 SDR 评测，研究实时跟谱时可核查延迟，研究音乐生成时可寻找听觉实验。每条结果都保留本地出处，方便核对推荐理由。
 
-**v0.3 按需补查。** 第二次模型调用可为每篇推荐提出一个证据缺口，或明确停止。程序在本机回查对应文献，展示补查词、原文和 PDF 页码，无需额外上传。离线时可用内置规则。加 --no-followup 可对比只看首轮摘录的效果。
+**v0.4 本地混合检索。** 关键词查术语，多语言向量查意思。两路各自找论文，合并后展示排名、原文、页码和补查线索。无需密钥即可使用混合检索。首次使用建议先看[结构图与一次完整查询](教学/音乐文献库与Agent.md)。
 
 [教学与实操手册](教学/音乐文献库与Agent.md) · [数据库结构](sql/schema.sql) · [自动化测试](tests/test_agent.py)
 
@@ -36,10 +36,13 @@ New-Item -ItemType Directory -Path papers
 
 ~~~powershell
 python -X utf8 agent.py --build
-python -X utf8 agent.py --snapshot --offline --question "我想研究如何实现高质量的离线钢琴自动转录"
+python -X utf8 agent.py --prepare-index
+python -X utf8 agent.py --snapshot --offline --question "歌曲中鼓声和贝斯怎样单独提取出来"
 ~~~
 
-第一条命令递归扫描 PDF，按文件内容去重、提取每页文字并生成分类副本。第二条命令在本地快照中检索并打开报告。换用与你的文献相关的课题即可继续搜索。
+第一条扫描 PDF、去重、提取文字并生成分类副本。第二条对应菜单 7，首次从 [ModelScope](https://modelscope.cn/models/intfloat/multilingual-e5-small) 下载约 135 MB 的 [E5 模型](https://huggingface.co/intfloat/multilingual-e5-small)和分词器并校验，在 CPU 上编码本地片段。第三条对应菜单 2，换用与你的文献相关的课题即可。已有模型时可用 --prepare-index --offline 完全断网重建。
+
+跳过第二条仍可查关键词。默认 --retrieval auto 优先混合检索，索引缺失、失效时提示并回退。强制对照时使用 --retrieval keyword、semantic 或 hybrid。后两者要求索引可用。检索不会自动下载模型，文献变更后请重新准备索引。只使用关键词时可跳过 requirements.txt 中最后三项。
 
 | 本地生成的内容 | 位置 |
 |---|---|
@@ -47,6 +50,7 @@ python -X utf8 agent.py --snapshot --offline --question "我想研究如何实�
 | 分类目录与可搜索的 HTML | 文献库/打开文献库.html |
 | 文件指纹及原始路径 | 文献库/来源清单.md |
 | 每次检索的独立报告 | data/检索报告/ |
+| 本机模型与向量索引 | data/e5/ |
 
 新文件默认进入“待分类”。在 config/categories.json 中将来源清单里的 SHA-256 指纹映射到分类名称（如“自动转录/离线方法”），重新运行 --build。以“附录”开头的类别只在目录展示。修改分类或移动来源后不会自动删除旧副本和历史地址。
 
@@ -63,7 +67,7 @@ python -X utf8 agent.py --snapshot --key-window
 
 | 模式 | 发送到硅基流动的内容 | 返回结果 |
 |---|---|---|
-| --offline | 无 | 本地关键词候选 |
+| --offline | 无 | 本地检索候选，可用语义与关键词 |
 | --question-only | 研究问题 | 模型扩展检索词，本地筛选 |
 | 默认联网，已输入密钥 | 问题、候选编号、资料名和短摘录 | 分组推荐与理由 |
 
@@ -96,8 +100,10 @@ python -B -X utf8 -m unittest discover -v
 | [library.py](musicagent/library.py) · [organize.py](musicagent/organize.py) | PDF 读取、去重、分类和目录生成 |
 | [sync_mysql.py](musicagent/sync_mysql.py) | 批量同步、逐页回读校验和事务回滚 |
 | [retrieval.py](musicagent/retrieval.py) | 双语词表、标题与段落规则排序 |
+| [embedding.py](musicagent/embedding.py) · [hybrid.py](musicagent/hybrid.py) | 本地编码、向量检索、按论文融合排名 |
+| [followup.py](musicagent/followup.py) | 根据模型建议或本地规则在同篇文献补查一次 |
 | [siliconflow.py](musicagent/siliconflow.py) · [report.py](musicagent/report.py) | 模型请求和本地报告 |
 
-运行 python -m tests.evaluate_snapshot 可在已建立的快照上比较不同课题的检索结果，包含隐藏分类和文件名的对照组。开发语料的分类名仅作参考。
+建好向量索引后运行 python -X utf8 -m tests.evaluate_snapshot 比较关键词、语义和混合检索。加 --baseline 可单独复现旧版关键词与隐藏分类实验。题目按开发库分类设计，换库后请调整预期类别。
 
-当前版本只允许在同篇论文内补查一次。检索依赖文字层与关键词，扫描页需要另行识别。报告标题来自文件名，模型理由需对照原页核实。不同版本的同一论文可能有不同指纹。
+当前版本只允许在同篇论文内补查一次。检索依赖文字层，扫描页需要另行识别。语义相近的内容可能属于不同研究任务。报告标题来自文件名，模型理由需对照原页核实。不同版本的同一论文可能有不同指纹。

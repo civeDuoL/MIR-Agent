@@ -1,4 +1,4 @@
-"""MusicAgent v0.3：问题拆解 → 本地检索 → 证据筛选 → 按需补查 → 本地报告。"""
+"""MusicAgent v0.4　问题拆解 → 本地混合检索 → 证据筛选 → 按需补查 → 本地报告。"""
 import argparse
 from getpass import getpass
 import os
@@ -6,7 +6,8 @@ import re
 import sys
 import webbrowser
 
-from musicagent.retrieval import category_match, local_terms, search, snapshot_papers, mysql_papers
+from musicagent.retrieval import category_match, local_terms, snapshot_papers, mysql_papers
+from musicagent.hybrid import MODES, Retriever
 from musicagent.siliconflow import APIError, MODEL, PLAN, REVIEW, chat, normalize_key, KeyErrorLocal
 from musicagent.report import save_report
 from musicagent.followup import investigate, model_check
@@ -103,7 +104,7 @@ def review(question, evidence, key, suggestions):
     return rows
 
 
-def run(question, papers, key, *, allow_review=False, findings=None):
+def run(question, papers, key, *, allow_review=False, findings=None, retriever=None, trace=None):
     suggestions = {}
 
     def finish(rows):
@@ -122,7 +123,8 @@ def run(question, papers, key, *, allow_review=False, findings=None):
             key = None
     terms = list(dict.fromkeys(extra + local_terms(question)))
     print("2/3  本地检索", " · ".join(terms), flush=True)
-    matches = search(papers, question, terms)
+    retriever = retriever or Retriever(papers)
+    matches = retriever.retrieve(question, terms, notes, trace if trace is not None else {})
     if not matches:
         notes.append("没有找到可引用的片段。可尝试英文任务名或放宽限定条件。")
         return finish([])
@@ -139,11 +141,12 @@ def run(question, papers, key, *, allow_review=False, findings=None):
     if key and not allow_review:
         notes.append("模型仅拆解问题，文献筛选由本机完成。")
     else:
-        notes.append("以下为关键词候选，未经模型评审。")
+        notes.append("以下为本地候选，未经对话模型评审。")
     rows = []
     for paper, passages in matches:
         _, n, snippet, hits = passages[0]
-        reason = "本页匹配 " + "、".join(hits)
+        reason = ("本页匹配 " + "、".join(hits) if hits else
+                  "问题与论文标题和本页摘录的语义接近，请核对原文是否满足研究条件。")
         if "数据集" in paper.category:
             reason += "。可核查训练数据、标注和评测条件。"
         elif ("离线" in question or "offline" in question.lower()) and "实时与低延迟" in paper.category:
@@ -162,16 +165,17 @@ def run(question, papers, key, *, allow_review=False, findings=None):
 
 def menu():
     print("\n1  文献检索（默认）\n2  本地离线检索\n3  打开分类目录\n"
-          "4  重新扫描并整理 PDF\n5  同步到 MySQL\n6  测试硅基流动密钥\n0  退出")
+          "4  重新扫描并整理 PDF\n5  同步到 MySQL\n6  测试硅基流动密钥\n"
+          "7  从快照建立本地向量索引（首次下载约 135 MB 模型）\n0  退出")
     choices = {"": [], "1": [], "2": ["--offline", "--snapshot"], "3": ["--catalog"],
-               "4": ["--build"], "5": ["--sync"], "6": ["--check-key"]}
+               "4": ["--build"], "5": ["--sync"], "6": ["--check-key"], "7": ["--prepare-index"]}
     while True:
         choice = input("请选择 ").strip()
         if choice == "0":
             return
         if choice in choices:
             return main(choices[choice] + ["--key-window"])
-        print("请输入 0 到 6。")
+        print("请输入 0 到 7。")
 
 
 def main(argv=None):
@@ -181,11 +185,13 @@ def main(argv=None):
     actions.add_argument("--catalog", action="store_true", help="浏览本地分类目录")
     actions.add_argument("--build", action="store_true", help="重新扫描 PDF 并生成分类库")
     actions.add_argument("--sync", action="store_true", help="校验并同步文献到 MySQL")
+    actions.add_argument("--prepare-index", action="store_true", help="准备 E5 模型和快照向量索引")
+    parser.add_argument("--retrieval", choices=MODES, default="auto", help="默认优先混合检索")
     actions.add_argument("--page", nargs=2, type=int, metavar=("DOC", "PAGE"), help="按快照编号查看单页")
     parser.add_argument("--key-window", action="store_true", help="使用遮挡式密钥输入框")
     actions.add_argument("--check-key", action="store_true", help="只用固定短消息测试硅基流动，不读取论文")
     parser.add_argument("--snapshot", action="store_true", help="使用本地 JSON 快照")
-    parser.add_argument("--offline", action="store_true", help="仅本地关键词检索")
+    parser.add_argument("--offline", action="store_true", help="不请求外部服务")
     parser.add_argument("--question-only", action="store_true", help="只发送问题，不发送论文片段")
     parser.add_argument("--question", help="只运行这一个问题")
     parser.add_argument("--no-open", action="store_true", help="生成报告后不打开浏览器")
@@ -209,7 +215,19 @@ def main(argv=None):
     if args.sync:
         from musicagent import sync_mysql
         return sync_mysql.main()
-    print(f"MusicAgent 0.3  /  {MODEL}")
+    if args.prepare_index:
+        try:
+            from musicagent.embedding import build, prepare_model
+            papers = snapshot_papers()
+            if not papers:
+                raise ValueError("请先运行 --build")
+            if not args.offline:
+                prepare_model()
+            build(papers)
+        except Exception as err:
+            raise SystemExit(f"向量索引准备失败，{err}。仍可选择关键词检索。") from None
+        return
+    print(f"MusicAgent 0.4  /  {MODEL}")
     if args.check_key:
         if args.offline:
             parser.error("--offline 与 --check-key 不能同时使用")
@@ -244,6 +262,7 @@ def main(argv=None):
     print(source, len(papers), "份文献")
     if not papers:
         raise SystemExit("本地资料库为空，请先建立索引。")
+    retriever = Retriever(papers, args.retrieval)
     key = None
     if not args.offline:
         print("只发送研究问题。" if args.question_only else
@@ -258,13 +277,14 @@ def main(argv=None):
         if len(question) > 600:
             raise SystemExit("请把课题缩短到 600 字以内。")
         findings = None if args.no_followup else {}
+        trace = {}
         intent, terms, notes, rows = run(question, papers, key, allow_review=not args.question_only,
-                                        findings=findings)
+                                        findings=findings, retriever=retriever, trace=trace)
         for notice in notes:
             print(notice)
         for kind, paper, page, _, _ in rows:
             print(f"[{kind}] {paper.title} · 第 {page} 页")
-        path = save_report(question, source, intent, terms, notes, rows, MODEL, findings)
+        path = save_report(question, source, intent, terms, notes, rows, MODEL, findings, trace)
         print("报告已保存", path, flush=True)
         if not args.no_open:
             webbrowser.open(path.as_uri())

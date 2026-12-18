@@ -100,6 +100,10 @@ def clean(s):
     return " ".join(unicodedata.normalize("NFKC", s).split())
 
 
+def version_key(paper):
+    return re.sub(r" - [a-f0-9]{6}$", "", paper.title.lower())
+
+
 def search(papers, question, terms):
     patterns = {}
     for term in terms:
@@ -179,7 +183,7 @@ def search(papers, question, terms):
     ranked.sort(key=lambda x:-x[0])
     seen, chosen, datasets = set(), [], []
     for score, paper, passages in ranked:
-        key = re.sub(r" - [a-f0-9]{6}$", "", paper.title.lower())
+        key = version_key(paper)
         if key in seen:
             continue
         seen.add(key)
